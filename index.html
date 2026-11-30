@@ -3316,6 +3316,12 @@ footer.brand-footer{
 .usa-ck #seus-dados, .usa-ck #checkout-form, .usa-ck .divider:has(+ #seus-dados) { display: none !important; }
 .combo-turma{ margin:-4px 0 4px; padding:12px 14px; border:1.5px dashed rgba(0,0,0,.25); border-radius:12px; background:#fff; }
 .combo-turma label{ display:block; font-size:.85rem; margin-bottom:6px; }
+.combo-extra{ margin:-4px 0 6px; padding:10px 14px; border:1.5px dashed rgba(0,0,0,.18); border-radius:12px; background:#fff; }
+.combo-extra[hidden]{ display:none; }
+.combo-extra label{ display:flex; align-items:center; gap:10px; font-size:.9rem; cursor:pointer; }
+.combo-extra input{ width:18px; height:18px; accent-color:#5b1a2b; flex:none; }
+.ck-acomp{ margin:8px 0 4px; padding:14px; border-radius:12px; background:rgba(0,0,0,.03); }
+.ck-acomp-t{ font-weight:600; margin:0 0 10px; }
 .combo-turma select{ width:100%; }
 .combo-arte{ width:100%; border-radius:18px; display:block; margin:0 0 18px; }
 /* ---------- Checkout próprio ---------- */
@@ -6674,7 +6680,7 @@ function renderComboAprovado() {
    Liga no site inteiro com CONFIG.CHECKOUT_PROPRIO_ATIVO = true.
    Para testar antes: ?pagina=checkout&preview=SEU_PREVIEW_TOKEN
    --------------------------------------------------------------------- */
-const CK = { disponiveis: {}, maxParcelas: 6, ids: [], cupom: "", cotacao: null, pedidoId: "", brick: null, poll: null, seq: 0 };
+const CK = { disponiveis: {}, maxParcelas: 6, ids: [], extras: {}, cupom: "", cotacao: null, pedidoId: "", brick: null, poll: null, seq: 0 };
 
 function ckBrl(n) { return "R$ " + (Math.round(n * 100) / 100).toFixed(2).replace(".", ","); }
 function ckNovoPedidoId() {
@@ -6739,7 +6745,10 @@ function ckAplicarVitrine(r) {
 }
 // Mesma conta do servidor (preço de lista/promo + combo exato dentro da janela), sem cupom.
 // É só para mostrar o valor na hora: quem cobra é sempre o servidor.
-function ckCotarLocal(ids) {
+// Eventos em que a cliente leva 1 ingresso extra (acompanhante).
+function ckExtrasIds() { return Object.keys(CK.extras || {}).filter((id) => CK.ids.includes(id)); }
+function ckCotarLocal(ids, extrasIds) {
+  extrasIds = (extrasIds || []).filter((id) => ids.includes(id));
   const itens = [];
   for (const id of ids) {
     const d = CK.disponiveis[id];
@@ -6747,15 +6756,18 @@ function ckCotarLocal(ids) {
     itens.push({ id, nome: d.nome, lista: d.lista, unit: d.unit, promo: !!d.promo, pago: d.unit });
   }
   const arred = (n) => Math.round(n * 100) / 100;
-  const subtotal = arred(itens.reduce((a, i) => a + i.unit, 0));
-  const listaTotal = arred(itens.reduce((a, i) => a + i.lista, 0));
+  const extras = extrasIds.map((id) => { const b = itens.find((i) => i.id === id); return { id, nome: b.nome, lista: b.lista, unit: b.unit, promo: b.promo, pago: b.unit, extra: true }; });
+  const subMain = arred(itens.reduce((a, i) => a + i.unit, 0));
+  const somaExtras = arred(extras.reduce((a, i) => a + i.unit, 0));
+  const subtotal = subMain;
+  const listaTotal = arred(itens.reduce((a, i) => a + i.lista, 0) + extras.reduce((a, i) => a + i.lista, 0));
   const chave = ids.slice().sort().join("+");
   const agora = new Date();
   let combo = null;
   (CK.combos || []).forEach((c) => {
     if (combo || c.ids.join("+") !== chave) return;
     if ((c.de && agora < new Date(c.de)) || (c.ate && agora > new Date(c.ate))) return;
-    if (c.valor > 0 && c.valor < subtotal) combo = { valor: c.valor, tipo: "combo", pct: 0 };
+    if (c.valor > 0 && c.valor < subMain) combo = { valor: c.valor, tipo: "combo", pct: 0 };
   });
   // Desconto por quantidade (ex.: 10% em 2 eventos): não soma com o combo; vale o mais barato.
   let dq = null;
@@ -6765,17 +6777,19 @@ function ckCotarLocal(ids) {
     if (!dq || d.pct > dq.pct) dq = d;
   });
   if (dq) {
-    const vq = arred(subtotal * (1 - dq.pct / 100));
-    if (vq > 0 && vq < subtotal && (!combo || vq < combo.valor)) combo = { valor: vq, tipo: "quantidade", pct: dq.pct };
+    const vq = arred(subMain * (1 - dq.pct / 100));
+    if (vq > 0 && vq < subMain && (!combo || vq < combo.valor)) combo = { valor: vq, tipo: "quantidade", pct: dq.pct };
   }
-  const total = combo ? combo.valor : subtotal;
+  const total = arred((combo ? combo.valor : subMain) + somaExtras);
+  const todos = itens.concat(extras);
+  const somaUnit = arred(todos.reduce((a, i) => a + i.unit, 0));
   let acum = 0;
-  itens.forEach((i, n) => {
-    i.pago = n === itens.length - 1 ? arred(total - acum) : arred(total * i.unit / (subtotal || 1));
+  todos.forEach((i, n) => {
+    i.pago = n === todos.length - 1 ? arred(total - acum) : arred(total * i.unit / (somaUnit || 1));
     acum = arred(acum + i.pago);
   });
-  const descontoCombo = combo ? arred(subtotal - combo.valor) : 0;
-  return { ok: true, itens, subtotal, listaTotal, combo: combo ? { valor: combo.valor, descontoCombo, tipo: combo.tipo, pct: combo.pct } : null, descontoCombo,
+  const descontoCombo = combo ? arred(subMain - combo.valor) : 0;
+  return { ok: true, itens, extras, subtotal: arred(subMain + somaExtras), listaTotal, combo: combo ? { valor: combo.valor, descontoCombo, tipo: combo.tipo, pct: combo.pct } : null, descontoCombo,
     cupom: null, cupomErro: "", descontoCupom: 0, total, economia: arred(Math.max(0, listaTotal - total)), local: true };
 }
 (function ckAdiantar() {
@@ -6822,7 +6836,7 @@ function renderCheckout() {
     setupNavMenu();
     return;
   }
-  CK.ids = []; CK.cupom = ""; CK.cotacao = null; CK.pedidoId = ckNovoPedidoId();
+  CK.ids = []; CK.extras = {}; CK.cupom = ""; CK.cotacao = null; CK.pedidoId = ckNovoPedidoId();
   const pre = params.get("evento");
   CK.viaCarrinho = params.get("carrinho") === "1";
   if (CK.viaCarrinho) CK.ids = ccLer();
@@ -6839,7 +6853,7 @@ function renderCheckout() {
       const mudou = JSON.stringify(r.disponiveis) !== JSON.stringify(CK.disponiveis) || JSON.stringify(r.combos) !== JSON.stringify(CK.combos) || JSON.stringify(r.descontos || []) !== JSON.stringify(CK.descontos || []);
       ckAplicarVitrine(r);
       if (mudou && document.getElementById("ck-resumo") && !CK.brick) {
-        if (CK.ids.length) { CK.cotacao = ckCotarLocal(CK.ids) || CK.cotacao; if (!CK.cupom && CK.cotacao) ckDesenharResumo(CK.cotacao); }
+        if (CK.ids.length) { CK.cotacao = ckCotarLocal(CK.ids, ckExtrasIds()) || CK.cotacao; if (!CK.cupom && CK.cotacao) ckDesenharResumo(CK.cotacao); }
       }
     }).catch(() => {});
     return;
@@ -6868,6 +6882,11 @@ function ckEtapa1() {
         <label for="ck-turma-${ev.id}">Qual horário você vai? · ${formatNomeEvento(ev.nome)}</label>
         <select id="ck-turma-${ev.id}"><option value="">Selecione o horário</option>${ev.turmas.map((t) => t.disponivel ? `<option value="${t.id}">${t.label}</option>` : `<option value="${t.id}" disabled>${t.label} (em breve)</option>`).join("")}</select>
       </div>` : "";
+    const extraBloco = `
+      <div class="combo-extra" id="ck-extra-wrap-${ev.id}" ${CK.ids.includes(ev.id) ? "" : "hidden"}>
+        <label><input type="checkbox" id="ck-extra-${ev.id}" ${CK.extras[ev.id] ? "checked" : ""}>
+        <span>Levar uma acompanhante? <strong>+1 ingresso por ${ckBrl(d.unit)}</strong></span></label>
+      </div>`;
     return `
       <label class="combo-opt" for="ck-${ev.id}">
         <input type="checkbox" id="ck-${ev.id}" value="${ev.id}" ${CK.ids.includes(ev.id) ? "checked" : ""}>
@@ -6875,13 +6894,13 @@ function ckEtapa1() {
         <span class="combo-opt-txt"><strong>${formatNomeEvento(ev.nome)}</strong>${ev.subtitulo ? `<em>${ev.subtitulo}</em>` : ""}
           <small>${ev.diaSemana ? ev.diaSemana + ", " : ""}${ev.data.slice(0, 5)} · ${ev.horario}</small></span>
         <span class="combo-opt-preco ck-preco">${preco}</span>
-      </label>${turma}`;
+      </label>${turma}${extraBloco}`;
   }).join("");
 
   document.querySelector(".combo-sec").innerHTML = `
     <p class="combo-hub-eyebrow">Checkout</p>
     <h1>${CK.viaCarrinho ? "Seu carrinho" : "Escolha seus eventos"}</h1>
-    <p class="combo-intro">Marque um ou mais eventos. Os combos e descontos aparecem sozinhos no valor.</p>
+    <p class="combo-intro">Marque um ou mais eventos. Os combos e descontos aparecem sozinhos no valor. Quer levar uma amiga? Marque "+1 ingresso" no evento.</p>
     <div class="combo-lista">${cards || "<p>Nenhum evento disponível agora.</p>"}</div>
 
     <div class="ck-cupom">
@@ -6935,7 +6954,7 @@ function ckEtapa1() {
     if (!CK.ids.length) { resumo.innerHTML = `<p class="combo-total-msg">Escolha pelo menos 1 evento.</p>`; resumo.classList.remove("is-ok"); atualizarBotao(); return; }
     const minha = ++CK.seq;
     if (!CK.cupom) {
-      const loc = ckCotarLocal(CK.ids);
+      const loc = ckCotarLocal(CK.ids, ckExtrasIds());
       if (loc) {
         CK.carregando = false; CK.cotacao = loc; ckDesenharResumo(loc);
         const msg = document.getElementById("ck-cupom-msg"); if (msg) msg.textContent = "";
@@ -6944,7 +6963,7 @@ function ckEtapa1() {
     }
     CK.carregando = true; atualizarBotao();
     timer = setTimeout(() => {
-      chamarServidor("cotar", { ids: CK.ids, cupom: CK.cupom }).then((r) => {
+      chamarServidor("cotar", { ids: CK.ids, extras: ckExtrasIds(), cupom: CK.cupom }).then((r) => {
         if (minha !== CK.seq) return;
         CK.carregando = false;
         if (!r.ok || !r.cotacao) {
@@ -6972,6 +6991,14 @@ function ckEtapa1() {
     if (CK.viaCarrinho) ccSalvar(CK.ids);
     const wrap = document.getElementById("ck-turma-wrap-" + c.value);
     if (wrap) wrap.hidden = !c.checked;
+    const wrapEx = document.getElementById("ck-extra-wrap-" + c.value);
+    if (wrapEx) wrapEx.hidden = !c.checked;
+    if (!c.checked) { delete CK.extras[c.value]; const ex = document.getElementById("ck-extra-" + c.value); if (ex) ex.checked = false; }
+    cotar();
+  }));
+  document.querySelectorAll("input[id^='ck-extra-']").forEach((ex) => ex.addEventListener("change", () => {
+    const id = ex.id.replace("ck-extra-", "");
+    if (ex.checked) CK.extras[id] = CK.extras[id] || { nome: "", whatsapp: "" }; else delete CK.extras[id];
     cotar();
   }));
   document.querySelectorAll("[id^='ck-turma-'] select, select[id^='ck-turma-']").forEach((sel) => sel.addEventListener("change", atualizarBotao));
@@ -6990,14 +7017,15 @@ function ckEtapa1() {
 function ckDesenharResumo(c) {
   const el = document.getElementById("ck-resumo");
   if (!el) return;
-  const linhas = c.itens.map((i) => `<li><span>${i.nome}</span><span>${ckBrl(i.unit)}</span></li>`).join("");
+  const linhas = c.itens.map((i) => `<li><span>${i.nome}</span><span>${ckBrl(i.unit)}</span></li>`).join("") +
+    (c.extras || []).map((i) => `<li><span>${i.nome} · ingresso extra</span><span>${ckBrl(i.unit)}</span></li>`).join("");
   const desc = [];
   if (c.descontoCombo > 0) desc.push(`<li class="ck-desc"><span>${c.combo && c.combo.tipo === "quantidade" ? "Desconto de " + c.combo.pct + "% por " + c.itens.length + " eventos" : "Desconto do combo"}</span><span>− ${ckBrl(c.descontoCombo)}</span></li>`);
   if (c.cupom && c.descontoCupom > 0) desc.push(`<li class="ck-desc"><span>Cupom ${c.cupom.codigo}</span><span>− ${ckBrl(c.descontoCupom)}</span></li>`);
   const temDesc = c.economia > 0;
   el.classList.toggle("is-ok", temDesc);
   // Preto só para o que é da Black Friday (combo ou lote Black). Os demais descontos, como cupom, ficam em bordô.
-  el.classList.toggle("is-black", temDesc && !!((c.combo && c.combo.tipo !== "quantidade") || (c.itens || []).some((i) => i.promo)));
+  el.classList.toggle("is-black", temDesc && !!((c.combo && c.combo.tipo !== "quantidade") || (c.itens || []).concat(c.extras || []).some((i) => i.promo)));
   el.innerHTML = `
     <ul class="ck-linhas">${linhas}${desc.join("")}</ul>
     <p class="combo-total-msg">
@@ -7031,6 +7059,11 @@ function ckEtapa2() {
           <input type="text" id="cpf" placeholder="000.000.000-00" inputmode="numeric" autocomplete="off" required><span class="error">Informe um CPF válido.</span></div>
         <div class="field" id="field-nascimento"><label for="nascimento">Data de nascimento</label>
           <input type="date" id="nascimento" autocomplete="bday" required><span class="error">Informe sua data de nascimento.</span></div>
+        ${ckExtrasIds().length ? `<div class="ck-acomp"><p class="ck-acomp-t">Quem vai com você</p>${ckExtrasIds().map((id) => `
+          <div class="field" id="field-acn-${id}"><label for="acn-${id}">Nome da acompanhante · ${formatNomeEvento(EVENTOS[id].nome)}</label>
+            <input type="text" id="acn-${id}" placeholder="Nome completo dela" autocomplete="off" value="${(CK.extras[id] && CK.extras[id].nome) || ""}"><span class="error">Informe o nome da acompanhante.</span></div>
+          <div class="field" id="field-acw-${id}"><label for="acw-${id}">WhatsApp da acompanhante · ${formatNomeEvento(EVENTOS[id].nome)}</label>
+            <input type="tel" id="acw-${id}" placeholder="(48) 99999-9999" inputmode="numeric" autocomplete="off" value="${(CK.extras[id] && CK.extras[id].whatsapp) || ""}"><span class="error">Informe DDD + celular com 9 dígitos. Ex.: (48) 99999-9999.</span></div>`).join("")}</div>` : ""}
         ${renderComoConheceuHtml(pseudo)}
         <details class="terms"><summary>Termos e Condições</summary><div class="terms-body">${TERMOS_TEXTO}</div></details>
         <details class="terms"><summary>Política de Cancelamento</summary><div class="terms-body">${POLITICA_CANCELAMENTO_TEXTO}</div></details>
@@ -7055,9 +7088,11 @@ function ckEtapa2() {
   const $ = (id) => document.getElementById(id);
   const nome = $("nome"), whatsapp = $("whatsapp"), email = $("email"), cpf = $("cpf"), nascimento = $("nascimento"), aceite = $("aceite"), btn = $("ck-pagar-btn"), statusMsg = $("status-msg");
   const comoConheceu = setupComoConheceu(() => validate(), pseudo);
+  const idsAcomp = ckExtrasIds();
+  const acompOk = () => idsAcomp.every((id) => $("acn-" + id).value.trim().length >= 3 && isValidWhatsapp($("acw-" + id).value));
   const validate = () => {
     const ok = nome.value.trim().length >= 3 && isValidWhatsapp(whatsapp.value) && isValidEmail(email.value) && isValidCpf(cpf.value) &&
-      isValidNascimento(nascimento.value) && comoConheceu.valido() && aceite.checked;
+      isValidNascimento(nascimento.value) && acompOk() && comoConheceu.valido() && aceite.checked;
     btn.disabled = !ok;
     // Avisa o que ainda falta (em vez de deixar o botão cinza sem explicação).
     let dica = document.getElementById("ck-falta");
@@ -7075,6 +7110,8 @@ function ckEtapa2() {
         else if (f.id === "field-email") vazio = !isValidEmail(email.value);
         else if (f.id === "field-cpf") vazio = !isValidCpf(cpf.value);
         else if (f.id === "field-nascimento") vazio = !isValidNascimento(nascimento.value);
+        else if (f.id.indexOf("field-acn-") === 0) vazio = f.querySelector("input").value.trim().length < 3;
+        else if (f.id.indexOf("field-acw-") === 0) vazio = !isValidWhatsapp(f.querySelector("input").value);
         else if (f.id.indexOf("field-loc-") === 0) { const r = f.querySelector("select"); vazio = !!r && r.style.display !== "none" ? !r.value || r.value.indexOf("__") === 0 : !f.querySelector("input[type=text]:not(.sb-wrap input)") || !f.querySelector("input[type=text]:not(.sb-wrap input)").value.trim(); }
         else if (f.querySelector("select")) vazio = !f.querySelector("select").value;
         else if (f.querySelector("input[type=text],input:not([type])")) vazio = !f.querySelector("input[type=text],input:not([type])").value.trim();
@@ -7089,6 +7126,19 @@ function ckEtapa2() {
   whatsapp.addEventListener("input", () => { whatsapp.value = formatWhatsapp(whatsapp.value); validate(); });
   cpf.addEventListener("input", () => { cpf.value = formatCpf(cpf.value); validate(); });
   [nome, email, nascimento].forEach((el) => el.addEventListener("input", validate));
+  idsAcomp.forEach((id, k) => {
+    $("acn-" + id).addEventListener("input", () => {
+      if (k === 0) idsAcomp.slice(1).forEach((o) => { const x = $("acn-" + o); if (!x.dataset.mexeu) x.value = $("acn-" + id).value; });
+      else $("acn-" + id).dataset.mexeu = "1";
+      validate();
+    });
+    $("acw-" + id).addEventListener("input", () => {
+      const w = $("acw-" + id); w.value = formatWhatsapp(w.value);
+      if (k === 0) idsAcomp.slice(1).forEach((o) => { const x = $("acw-" + o); if (!x.dataset.mexeu) x.value = w.value; });
+      else w.dataset.mexeu = "1";
+      validate();
+    });
+  });
   aceite.addEventListener("change", validate);
 
   // Dados salvos neste aparelho (só no navegador dela): preenche sozinho na próxima compra.
@@ -7138,8 +7188,10 @@ function ckEtapa2() {
       err("field-nome", nome.value.trim().length < 3); err("field-whatsapp", !isValidWhatsapp(whatsapp.value));
       err("field-email", !isValidEmail(email.value)); err("field-cpf", !isValidCpf(cpf.value));
       err("field-nascimento", !isValidNascimento(nascimento.value)); comoConheceu.mostrarErros();
+      idsAcomp.forEach((id) => { err("field-acn-" + id, $("acn-" + id).value.trim().length < 3); err("field-acw-" + id, !isValidWhatsapp($("acw-" + id).value)); });
       return;
     }
+    idsAcomp.forEach((id) => { CK.extras[id] = { nome: $("acn-" + id).value.trim(), whatsapp: $("acw-" + id).value.trim() }; });
     btn.disabled = true; btn.textContent = "Conferindo o valor...";
     statusMsg.className = "status-msg";
     let cot;
@@ -7147,7 +7199,7 @@ function ckEtapa2() {
       if (!CK.cupom && CK.cotacao) {
         cot = CK.cotacao; // sem cupom não há o que conferir: o servidor confere o valor na hora de cobrar
       } else {
-        const r = await chamarServidor("cotar", { ids: CK.ids, cupom: CK.cupom, cpf: cpf.value.replace(/\D/g, "") });
+        const r = await chamarServidor("cotar", { ids: CK.ids, extras: ckExtrasIds(), cupom: CK.cupom, cpf: cpf.value.replace(/\D/g, "") });
         if (!r.ok || !r.cotacao) throw new Error(r && r.cotacaoErro || "cotacao");
         cot = r.cotacao;
       }
@@ -7204,6 +7256,7 @@ async function ckMontarBrick(cot) {
         chamarServidor("pagar", {
           pedido: CK.pedidoId,
           itens: CK.ids.map((id) => ({ id, turma: CK.turmas && CK.turmas[id] ? CK.turmas[id].curto : "" })),
+          extras: ckExtrasIds().map((id) => ({ id, nome: CK.extras[id].nome, whatsapp: CK.extras[id].whatsapp })),
           cupom: CK.cupom, cliente: CK.cliente, pagamento: formData, versaoTermos: "v1.0", totalEsperado: cot.total,
         }).then((r) => {
           if (r && r.valorMudou) {
@@ -7246,7 +7299,8 @@ function ckSucesso(cot) {
   try { ccSalvar(ccLer().filter((id) => !(cot.itens || []).some((i) => i.id === id))); } catch (e) {}
   document.title = "Pagamento aprovado · The Club";
   const eventos = ckEventosParaTexto(cot);
-  const texto = montarTextoIngressoMultiplo(eventos, { nome: CK.cliente.nome }) + `\n\nTotal pago: ${ckBrl(cot.total)}`;
+  const acompanhantes = ckExtrasIds().map((id) => `${CK.extras[id].nome} (${formatNomeEvento(EVENTOS[id].nome)})`);
+  const texto = montarTextoIngressoMultiplo(eventos, { nome: CK.cliente.nome }) + (acompanhantes.length ? `\n\nIngresso extra para: ${acompanhantes.join(", ")}` : "") + `\n\nTotal pago: ${ckBrl(cot.total)}`;
   const primeiroNome = String((CK.cliente && CK.cliente.nome) || "").trim().split(/\s+/)[0];
   const pedidoCurto = String(CK.pedidoId || "").replace(/[^a-zA-Z0-9]/g, "").slice(0, 8).toUpperCase();
   const temGrupo = CONFIG.WHATSAPP_GRUPO_URL && !CONFIG.WHATSAPP_GRUPO_URL.startsWith("COLE_AQUI");
@@ -7279,6 +7333,7 @@ function ckSucesso(cot) {
         <p class="ck-pg-sub">${eventos.length > 1 ? "Suas vagas estão garantidas. Que alegria ter você com a gente nos próximos encontros." : "Sua vaga está garantida. Que alegria ter você com a gente."}</p>
         <p class="ck-pg-dica"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.2-2h6.6l1.2 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.3"/></svg><span><strong>Dica:</strong> tire um print desta tela para guardar o local, o horário e a programação do evento.</span></p>
         <div class="ck-pg-cards">${cartoes}</div>
+        ${acompanhantes.length ? `<p class="ck-pg-aviso" style="margin-bottom:10px;">Ingresso extra garantido para: <strong>${acompanhantes.join(", ")}</strong></p>` : ""}
         <div class="ck-pg-recibo"><span>Total pago <strong>${ckBrl(cot.total)}</strong></span>${pedidoCurto ? `<span>Pedido <strong>${pedidoCurto}</strong></span>` : ""}</div>
         <p class="ck-pg-aviso">A gente entra em contato com você pelo <strong>WhatsApp cadastrado</strong> em até <strong>2 dias úteis</strong> para confirmar tudo. Não enviamos ingresso por e&#8209;mail.</p>
         <div class="ck-pg-botoes">
